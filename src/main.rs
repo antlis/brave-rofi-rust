@@ -363,21 +363,23 @@ async fn show_saved_tabs(config: &BrowserConfig, incognito: bool) -> Result<()> 
     if tabs.is_empty() {
         return Ok(());
     }
-    let chosen_tabs = rofi_multi_select("Open tabs", &tabs.join("\n"));
-    for line in chosen_tabs.lines() {
-        if let Some(url) = tab_url(line) {
-            if incognito {
-                Command::new(&config.executable)
-                    .arg("--incognito")
-                    .arg(url)
-                    .spawn()?;
-            } else {
-                open_tab(url, config).await?;
-            }
-        }
+    let menu = format!("- Open ALL\n{}", tabs.join("\n"));
+    let chosen_tabs = rofi_multi_select("Open tabs", &menu);
+    let urls = selected_urls(&tabs, &chosen_tabs);
+    if urls.is_empty() {
+        return Ok(());
     }
     if incognito {
+        // One launch with all URLs keeps them in a single private window.
+        Command::new(&config.executable)
+            .arg("--incognito")
+            .args(&urls)
+            .spawn()?;
         config.run_post_switch_hook(config.cdp_port, None)?;
+    } else {
+        for url in urls {
+            open_tab(url, config).await?;
+        }
     }
     Ok(())
 }
@@ -400,6 +402,14 @@ fn is_incognito(target: &serde_json::Value, default_context: Option<&str>) -> bo
     match target["browserContextId"].as_str() {
         Some(id) => Some(id) != default_context,
         None => false,
+    }
+}
+
+fn selected_urls<'a>(tabs: &'a [&'a str], chosen: &'a str) -> Vec<&'a str> {
+    if chosen.lines().any(|line| line == "- Open ALL") {
+        tabs.iter().filter_map(|line| tab_url(line)).collect()
+    } else {
+        chosen.lines().filter_map(tab_url).collect()
     }
 }
 
@@ -506,7 +516,9 @@ fn reqwest_blocking(url: &str) -> Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_menu, date_stamp, is_incognito, is_saved_file, tab_url, target_lines};
+    use super::{
+        build_menu, date_stamp, is_incognito, is_saved_file, selected_urls, tab_url, target_lines,
+    };
     use crate::config::BrowserConfig;
     use serde_json::json;
 
@@ -525,6 +537,19 @@ mod tests {
                 "Normal\thttps://example.com",
                 "Incognito\thttps://secret.example",
             ]
+        );
+    }
+
+    #[test]
+    fn open_all_expands_to_every_tab() {
+        let tabs = ["A\thttps://a.example", "B\thttps://b.example"];
+        assert_eq!(
+            selected_urls(&tabs, "- Open ALL\nB\thttps://b.example"),
+            vec!["https://a.example", "https://b.example"]
+        );
+        assert_eq!(
+            selected_urls(&tabs, "B\thttps://b.example"),
+            vec!["https://b.example"]
         );
     }
 

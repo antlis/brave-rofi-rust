@@ -143,8 +143,8 @@ The main menu lists your open tabs, followed by these actions:
 | `- Search in incognito` | Search in an incognito window |
 | `- History` | Open a history entry |
 | `- Save Tabs` | Append open tabs to today's regular and `-incognito` snapshot files (one `title<TAB>url` per line) |
-| `- Saved Tabs` | Pick a snapshot (newest first), then multi-select tabs to reopen |
-| `- Saved Tabs incognito` | Same, but reopen the selected tabs in a private window |
+| `- Saved Tabs` | Pick a snapshot (newest first), then multi-select tabs to reopen or choose `- Open ALL` |
+| `- Saved Tabs incognito` | Same, but reopen the selected tabs together in one private window |
 | `- Exit` | Quit |
 
 ## Status & limitations
