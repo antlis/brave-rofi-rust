@@ -8,7 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -272,23 +272,45 @@ async fn activate_tab(tab: &Tab) -> Result<()> {
     cdp_simple("Target.activateTarget", json!({ "targetId": tab.target_id }), tab.port).await
 }
 
-/// Appends every page target, including incognito, to today's file in the data dir.
+/// Appends page targets to separate regular and incognito files for today.
 async fn save_tabs(config: &BrowserConfig) -> Result<()> {
-    let mut targets = get_all_targets(config.cdp_port).await?;
+    let mut groups = vec![get_all_targets(config.cdp_port).await?];
     // Other profiles are optional, as with get_tabs.
     for port in config.cdp_ports().into_iter().skip(1) {
-        if let Ok(more) = get_all_targets(port).await {
-            targets.extend(more);
+        if let Ok(group) = get_all_targets(port).await {
+            groups.push(group);
         }
     }
 
     let stamp = date_stamp()?;
-    let mut content = format!("# saved {}\n", stamp);
-    content.push_str(&target_lines(&targets).join("\n"));
-    content.push('\n');
+    let day = &stamp[..10];
     let dir = saved_tabs_dir()?;
     fs::create_dir_all(&dir)?;
-    let path = dir.join(format!("brave-tabs-{}.txt", &stamp[..10]));
+    for (default_context, targets) in groups {
+        let (private, regular): (Vec<_>, Vec<_>) = targets
+            .into_iter()
+            .partition(|t| is_incognito(t, default_context.as_deref()));
+        append_snapshot(
+            &dir.join(format!("brave-tabs-{}.txt", day)),
+            &target_lines(&regular),
+            &stamp,
+        )?;
+        append_snapshot(
+            &dir.join(format!("brave-tabs-{}-incognito.txt", day)),
+            &target_lines(&private),
+            &stamp,
+        )?;
+    }
+    Ok(())
+}
+
+fn append_snapshot(path: &Path, lines: &[String], stamp: &str) -> Result<()> {
+    if lines.is_empty() {
+        return Ok(());
+    }
+    let mut content = format!("# saved {}\n", stamp);
+    content.push_str(&lines.join("\n"));
+    content.push('\n');
     OpenOptions::new()
         .create(true)
         .append(true)
@@ -346,6 +368,13 @@ async fn show_saved_tabs(config: &BrowserConfig, incognito: bool) -> Result<()> 
     Ok(())
 }
 
+fn is_incognito(target: &serde_json::Value, default_context: Option<&str>) -> bool {
+    match target["browserContextId"].as_str() {
+        Some(id) => Some(id) != default_context,
+        None => false,
+    }
+}
+
 fn tab_url(line: &str) -> Option<&str> {
     line.split_once('\t')
         .map(|(_, url)| url)
@@ -381,7 +410,7 @@ fn target_lines(targets: &[serde_json::Value]) -> Vec<String> {
         .collect()
 }
 
-async fn get_all_targets(port: u16) -> Result<Vec<serde_json::Value>> {
+async fn get_all_targets(port: u16) -> Result<(Option<String>, Vec<serde_json::Value>)> {
     let cdp_url = format!("http://localhost:{}/json/version", port);
     let version: serde_json::Value = reqwest_blocking(&cdp_url)?;
     let ws_url = version["webSocketDebuggerUrl"]
@@ -389,22 +418,45 @@ async fn get_all_targets(port: u16) -> Result<Vec<serde_json::Value>> {
         .ok_or_else(|| anyhow!("No debugger URL"))?;
     let (mut ws, _) = connect_async(Url::parse(ws_url)?).await?;
     ws.send(Message::Text(
-        json!({ "id": 1, "method": "Target.getTargets" }).to_string(),
+        json!({ "id": 1, "method": "Target.getBrowserContexts" }).to_string(),
+    ))
+    .await?;
+    ws.send(Message::Text(
+        json!({ "id": 2, "method": "Target.getTargets" }).to_string(),
     ))
     .await?;
 
+    let mut default_context = None;
+    let mut targets = Vec::new();
+    let mut received = 0;
     while let Some(message) = ws.next().await {
         if let Message::Text(text) = message? {
             let response: serde_json::Value = serde_json::from_str(&text)?;
-            if response["id"].as_i64() == Some(1) {
-                return Ok(response["result"]["targetInfos"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default());
+            match response["id"].as_i64() {
+                Some(1) => {
+                    default_context = response["result"]["defaultBrowserContextId"]
+                        .as_str()
+                        .map(str::to_string);
+                    received += 1;
+                }
+                Some(2) => {
+                    targets = response["result"]["targetInfos"]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    received += 1;
+                }
+                _ => {}
+            }
+            if received == 2 {
+                break;
             }
         }
     }
-    Err(anyhow!("No Target.getTargets response on port {}", port))
+    if received < 2 {
+        return Err(anyhow!("Incomplete CDP target response on port {}", port));
+    }
+    Ok((default_context, targets))
 }
 
 async fn cdp_simple(method: &str, params: serde_json::Value, port: u16) -> Result<()> {
@@ -426,7 +478,7 @@ fn reqwest_blocking(url: &str) -> Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_menu, date_stamp, tab_url, target_lines};
+    use super::{build_menu, date_stamp, is_incognito, tab_url, target_lines};
     use crate::config::BrowserConfig;
     use serde_json::json;
 
@@ -446,6 +498,14 @@ mod tests {
                 "Incognito\thttps://secret.example",
             ]
         );
+    }
+
+    #[test]
+    fn incognito_targets_are_detected_by_context() {
+        let default = Some("default-id");
+        assert!(!is_incognito(&json!({"type": "page"}), default));
+        assert!(!is_incognito(&json!({"browserContextId": "default-id"}), default));
+        assert!(is_incognito(&json!({"browserContextId": "private-id"}), default));
     }
 
     #[test]

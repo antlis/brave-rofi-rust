@@ -20,7 +20,7 @@ so it isn't tied to any one WM.
 - Open a **history** entry from anywhere (read from the browser's History database)
 - Search (regular and incognito)
 - Open a new tab; close selected tabs or all tabs (optionally saving them first)
-- Save all open tabs (including incognito) to `~/.local/share/brave-rofi/tabs/brave-tabs-YYYY-MM-DD.txt`, appending to today's file
+- Save open tabs to separate `~/.local/share/brave-rofi/tabs/brave-tabs-YYYY-MM-DD.txt` and `brave-tabs-YYYY-MM-DD-incognito.txt` files, appending to today's files
 - Reopen tabs from saved snapshots, newest date first (normally or in incognito)
 
 ## How it works
@@ -142,7 +142,7 @@ The main menu lists your open tabs, followed by these actions:
 | `- Close ALL Tabs and Save` | Save to today's file, then close every tab (with confirmation) |
 | `- Search in incognito` | Search in an incognito window |
 | `- History` | Open a history entry |
-| `- Save Tabs` | Append every open tab (normal + incognito, one `title<TAB>url` per line) to `~/.local/share/brave-rofi/tabs/brave-tabs-YYYY-MM-DD.txt` |
+| `- Save Tabs` | Append open tabs to today's regular and `-incognito` snapshot files (one `title<TAB>url` per line) |
 | `- Saved Tabs` | Pick a snapshot (newest first), then multi-select tabs to reopen |
 | `- Saved Tabs incognito` | Same, but reopen the selected tabs in a private window |
 | `- Exit` | Quit |
