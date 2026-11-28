@@ -32,11 +32,13 @@ so it isn't tied to any one WM.
    brave-rofi ──curl──▶ http://localhost:9222/json     list open tabs (CDP)
         │
         ▼
-     rofi menu ──▶ you pick a tab / bookmark / history entry
+     rofi menu ──▶ you pick a tab / bookmark / history / snapshot
         │
         ├─ tab       →  CDP Target.activateTarget      (switch tab inside the browser)
         ├─ bookmark  →  launch $BROWSER <url>          (~/.config/surfraw/bookmarks)
-        └─ history   →  launch $BROWSER <url>          (copy of the History sqlite)
+        ├─ history   →  launch $BROWSER <url>          (copy of the History sqlite)
+        ├─ save      →  CDP Target.getTargets          (dated snapshot files)
+        └─ restore   →  pick file → tabs / - Open ALL  (CDP or $BROWSER --incognito)
         │
         ▼
    $BROWSER_POST_SWITCH_HOOK  e.g. `i3-msg … focus`    raise the browser window
@@ -103,8 +105,9 @@ bindsym $mod+b exec --no-startup-id brave-rofi
 To also list tabs from other browser processes (separate profiles, e.g. web apps launched with
 their own `--user-data-dir` and `--remote-debugging-port`), set `$BROWSER_EXTRA_CDP_PORTS` to
 comma-separated ports or ranges. Ports nothing listens on are skipped. New tabs and searches
-still open on the primary port (9222). The hook gets `$BROWSER_CDP_PORT` — the port of the
-switched-to tab — and, on a tab switch, `$BROWSER_TAB_TITLE`, so it can raise the right window.
+still open on the primary port (`9222`, or `$BROWSER_CDP_PORT` if set). The hook gets
+`$BROWSER_CDP_PORT` — the port of the switched-to tab — and, on a tab switch,
+`$BROWSER_TAB_TITLE`, so it can raise the right window.
 
 ```sh
 export BROWSER_EXTRA_CDP_PORTS='9223-9239'
@@ -118,6 +121,24 @@ Bookmarks are read from `~/.config/surfraw/bookmarks`. Each line is `name url`, 
 github    https://github.com
 astro     https://astro.build
 ```
+
+### Saved tabs
+
+Snapshots go to `$XDG_DATA_HOME/brave-rofi/tabs` (or `~/.local/share/brave-rofi/tabs` when
+unset):
+
+- `brave-tabs-YYYY-MM-DD.txt` — regular tabs
+- `brave-tabs-YYYY-MM-DD-incognito.txt` — private tabs
+
+Saving again on the same date appends a new `# saved <timestamp>` block to each file; empty
+files aren't created. Each tab is one `title<TAB>url` line.
+
+`- Saved Tabs` and `- Saved Tabs incognito` list only their own snapshots, newest first. Pick a
+file, then multi-select tabs or choose `- Open ALL`. Regular tabs reopen via CDP; incognito tabs
+are passed together to a single `$BROWSER --incognito <url>...` launch so they land in one
+private window.
+
+Snapshots are plaintext — private URLs included — so treat that directory accordingly.
 
 ## Usage
 
@@ -156,6 +177,7 @@ This is a personal, draft-quality tool. Known rough edges:
   switching and history don't work there. Zen support was started but never finished.
 - **Remote debugging must be on.** If the browser wasn't launched with
   `--remote-debugging-port=9222`, the tab list will be empty.
+- **Snapshots are plaintext.** Saved tabs, including private ones, are stored unencrypted.
 - **Dead code / leftovers.** Some code paths are unused or half-migrated from earlier
   approaches and haven't been cleaned up yet.
 - **Name is not final.** If this grows more consistent and feature-rich, it may be renamed.
