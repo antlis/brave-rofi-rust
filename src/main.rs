@@ -16,6 +16,8 @@ use url::Url;
 
 use config::BrowserConfig;
 
+const ROFI_THEME: &str = "window { fullscreen: true; } mainbox { padding: 2%; }";
+
 #[derive(Debug, Clone)]
 struct Tab {
     target_id: String,
@@ -118,7 +120,7 @@ fn show_rofi_menu(menu: &str, config: &BrowserConfig) -> Result<String> {
             "-p",
             &format!("{} Tabs", config.name),
             "-theme-str",
-            "window { fullscreen: true; } mainbox { padding: 2%; }",
+            ROFI_THEME,
         ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -238,7 +240,14 @@ fn rofi_confirm(prompt: &str) -> String {
 
 fn rofi_multi_select(prompt: &str, options: &str) -> String {
     let mut child = Command::new("rofi")
-        .args(["-dmenu", "-multi-select", "-p", prompt])
+        .args([
+            "-dmenu",
+            "-multi-select",
+            "-p",
+            prompt,
+            "-theme-str",
+            ROFI_THEME,
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -331,14 +340,19 @@ async fn show_saved_tabs(config: &BrowserConfig, incognito: bool) -> Result<()> 
     let mut files: Vec<String> = fs::read_dir(&dir)?
         .filter_map(|entry| entry.ok())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("brave-tabs-") && name.ends_with(".txt"))
+        .filter(|name| is_saved_file(name, incognito))
         .collect();
     if files.is_empty() {
-        return Err(anyhow!("No saved tabs in {}", dir.display()));
+        return Err(anyhow!("No saved {} tabs in {}", mode_label(incognito), dir.display()));
     }
     files.sort_by(|a, b| b.cmp(a));
 
-    let chosen_file = rofi_multi_select("Saved tabs", &files.join("\n"));
+    let prompt = if incognito {
+        "Saved tabs (incognito)"
+    } else {
+        "Saved tabs"
+    };
+    let chosen_file = rofi_multi_select(prompt, &files.join("\n"));
     let name = chosen_file.lines().next().unwrap_or("");
     if name.is_empty() {
         return Ok(());
@@ -366,6 +380,20 @@ async fn show_saved_tabs(config: &BrowserConfig, incognito: bool) -> Result<()> 
         config.run_post_switch_hook(config.cdp_port, None)?;
     }
     Ok(())
+}
+
+fn is_saved_file(name: &str, incognito: bool) -> bool {
+    name.starts_with("brave-tabs-")
+        && name.ends_with(".txt")
+        && name.ends_with("-incognito.txt") == incognito
+}
+
+fn mode_label(incognito: bool) -> &'static str {
+    if incognito {
+        "incognito"
+    } else {
+        "regular"
+    }
 }
 
 fn is_incognito(target: &serde_json::Value, default_context: Option<&str>) -> bool {
@@ -478,7 +506,7 @@ fn reqwest_blocking(url: &str) -> Result<serde_json::Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{build_menu, date_stamp, is_incognito, tab_url, target_lines};
+    use super::{build_menu, date_stamp, is_incognito, is_saved_file, tab_url, target_lines};
     use crate::config::BrowserConfig;
     use serde_json::json;
 
@@ -498,6 +526,14 @@ mod tests {
                 "Incognito\thttps://secret.example",
             ]
         );
+    }
+
+    #[test]
+    fn saved_files_are_split_by_mode() {
+        assert!(is_saved_file("brave-tabs-2026-11-28.txt", false));
+        assert!(!is_saved_file("brave-tabs-2026-11-28.txt", true));
+        assert!(is_saved_file("brave-tabs-2026-11-28-incognito.txt", true));
+        assert!(!is_saved_file("brave-tabs-2026-11-28-incognito.txt", false));
     }
 
     #[test]
