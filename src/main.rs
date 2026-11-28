@@ -4,9 +4,11 @@ mod history;
 mod search;
 
 use anyhow::{anyhow, Result};
-use futures_util::SinkExt;
+use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
+use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
@@ -97,8 +99,12 @@ fn build_menu(tabs: &[Tab], config: &BrowserConfig) -> String {
     menu.push_str("- New Tab\n");
     menu.push_str("- Close Tab\n");
     menu.push_str("- Close ALL Tabs\n");
+    menu.push_str("- Close ALL Tabs and Save\n");
     menu.push_str("- Search in incognito\n");
     menu.push_str("- History\n");
+    menu.push_str("- Save Tabs\n");
+    menu.push_str("- Saved Tabs\n");
+    menu.push_str("- Saved Tabs incognito\n");
     menu.push_str("- Exit\n");
     
     menu
@@ -177,13 +183,20 @@ async fn handle_selection(sel: String, tabs: Vec<Tab>, config: &BrowserConfig) -
             }
         }
     } else if sel == "- Close ALL Tabs" {
-        let confirm = rofi_confirm("Close ALL tabs?");
-        if confirm == "YES" {
-            let all_tabs = get_tabs(config).await?;
-            for t in all_tabs {
-                let _ = close_tab(&t).await;
-            }
+        if rofi_confirm("Close ALL tabs?") == "YES" {
+            close_all_tabs(config).await?;
         }
+    } else if sel == "- Close ALL Tabs and Save" {
+        if rofi_confirm("Close ALL tabs and save them?") == "YES" {
+            save_tabs(config).await?;
+            close_all_tabs(config).await?;
+        }
+    } else if sel == "- Save Tabs" {
+        save_tabs(config).await?;
+    } else if sel == "- Saved Tabs" {
+        show_saved_tabs(config, false).await?;
+    } else if sel == "- Saved Tabs incognito" {
+        show_saved_tabs(config, true).await?;
     } else if sel == "- Exit" {
         std::process::exit(0);
     } else if sel.chars().next().map_or(false, |c| c.is_numeric()) {
@@ -248,8 +261,150 @@ async fn close_tab(tab: &Tab) -> Result<()> {
     cdp_simple("Target.closeTarget", json!({ "targetId": tab.target_id }), tab.port).await
 }
 
+async fn close_all_tabs(config: &BrowserConfig) -> Result<()> {
+    for tab in get_tabs(config).await? {
+        let _ = close_tab(&tab).await;
+    }
+    Ok(())
+}
+
 async fn activate_tab(tab: &Tab) -> Result<()> {
     cdp_simple("Target.activateTarget", json!({ "targetId": tab.target_id }), tab.port).await
+}
+
+/// Appends every page target, including incognito, to today's file in the data dir.
+async fn save_tabs(config: &BrowserConfig) -> Result<()> {
+    let mut targets = get_all_targets(config.cdp_port).await?;
+    // Other profiles are optional, as with get_tabs.
+    for port in config.cdp_ports().into_iter().skip(1) {
+        if let Ok(more) = get_all_targets(port).await {
+            targets.extend(more);
+        }
+    }
+
+    let stamp = date_stamp()?;
+    let mut content = format!("# saved {}\n", stamp);
+    content.push_str(&target_lines(&targets).join("\n"));
+    content.push('\n');
+    let dir = saved_tabs_dir()?;
+    fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("brave-tabs-{}.txt", &stamp[..10]));
+    OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(content.as_bytes())?;
+    Ok(())
+}
+
+fn saved_tabs_dir() -> Result<PathBuf> {
+    Ok(dirs::data_dir()
+        .ok_or_else(|| anyhow!("No data directory"))?
+        .join("brave-rofi/tabs"))
+}
+
+/// Lists snapshots newest-first, then reopens the selected tabs (optionally incognito).
+async fn show_saved_tabs(config: &BrowserConfig, incognito: bool) -> Result<()> {
+    let dir = saved_tabs_dir()?;
+    let mut files: Vec<String> = fs::read_dir(&dir)?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("brave-tabs-") && name.ends_with(".txt"))
+        .collect();
+    if files.is_empty() {
+        return Err(anyhow!("No saved tabs in {}", dir.display()));
+    }
+    files.sort_by(|a, b| b.cmp(a));
+
+    let chosen_file = rofi_multi_select("Saved tabs", &files.join("\n"));
+    let name = chosen_file.lines().next().unwrap_or("");
+    if name.is_empty() {
+        return Ok(());
+    }
+
+    let content = fs::read_to_string(dir.join(name))?;
+    let tabs: Vec<&str> = content.lines().filter(|line| tab_url(line).is_some()).collect();
+    if tabs.is_empty() {
+        return Ok(());
+    }
+    let chosen_tabs = rofi_multi_select("Open tabs", &tabs.join("\n"));
+    for line in chosen_tabs.lines() {
+        if let Some(url) = tab_url(line) {
+            if incognito {
+                Command::new(&config.executable)
+                    .arg("--incognito")
+                    .arg(url)
+                    .spawn()?;
+            } else {
+                open_tab(url, config).await?;
+            }
+        }
+    }
+    if incognito {
+        config.run_post_switch_hook(config.cdp_port, None)?;
+    }
+    Ok(())
+}
+
+fn tab_url(line: &str) -> Option<&str> {
+    line.split_once('\t')
+        .map(|(_, url)| url)
+        .filter(|url| !url.is_empty())
+}
+
+/// Zero-padded so filenames sort chronologically.
+fn date_stamp() -> Result<String> {
+    let out = Command::new("date").arg("+%Y-%m-%d_%H-%M-%S").output()?;
+    if !out.status.success() {
+        return Err(anyhow!("date failed"));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+fn target_lines(targets: &[serde_json::Value]) -> Vec<String> {
+    targets
+        .iter()
+        .filter(|t| t["type"] == "page")
+        .filter(|t| {
+            !t["url"]
+                .as_str()
+                .unwrap_or("")
+                .starts_with("chrome-extension://")
+        })
+        .map(|t| {
+            format!(
+                "{}\t{}",
+                t["title"].as_str().unwrap_or("Untitled"),
+                t["url"].as_str().unwrap_or("")
+            )
+        })
+        .collect()
+}
+
+async fn get_all_targets(port: u16) -> Result<Vec<serde_json::Value>> {
+    let cdp_url = format!("http://localhost:{}/json/version", port);
+    let version: serde_json::Value = reqwest_blocking(&cdp_url)?;
+    let ws_url = version["webSocketDebuggerUrl"]
+        .as_str()
+        .ok_or_else(|| anyhow!("No debugger URL"))?;
+    let (mut ws, _) = connect_async(Url::parse(ws_url)?).await?;
+    ws.send(Message::Text(
+        json!({ "id": 1, "method": "Target.getTargets" }).to_string(),
+    ))
+    .await?;
+
+    while let Some(message) = ws.next().await {
+        if let Message::Text(text) = message? {
+            let response: serde_json::Value = serde_json::from_str(&text)?;
+            if response["id"].as_i64() == Some(1) {
+                return Ok(response["result"]["targetInfos"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default());
+            }
+        }
+    }
+    Err(anyhow!("No Target.getTargets response on port {}", port))
 }
 
 async fn cdp_simple(method: &str, params: serde_json::Value, port: u16) -> Result<()> {
@@ -267,4 +422,59 @@ async fn cdp_simple(method: &str, params: serde_json::Value, port: u16) -> Resul
 fn reqwest_blocking(url: &str) -> Result<serde_json::Value> {
     let out = Command::new("curl").arg("-s").arg(url).output()?;
     Ok(serde_json::from_slice(&out.stdout)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{build_menu, date_stamp, tab_url, target_lines};
+    use crate::config::BrowserConfig;
+    use serde_json::json;
+
+    #[test]
+    fn save_lines_include_incognito_and_skip_extensions() {
+        let targets = vec![
+            json!({"type": "page", "title": "Normal", "url": "https://example.com"}),
+            json!({"type": "page", "title": "Incognito", "url": "https://secret.example", "browserContextId": "ABC"}),
+            json!({"type": "page", "title": "Extension", "url": "chrome-extension://abc/foo"}),
+            json!({"type": "utility", "title": "Network", "url": ""}),
+        ];
+
+        assert_eq!(
+            target_lines(&targets),
+            vec![
+                "Normal\thttps://example.com",
+                "Incognito\thttps://secret.example",
+            ]
+        );
+    }
+
+    #[test]
+    fn menu_offers_close_all_and_save() {
+        let config = BrowserConfig {
+            name: "Test".to_string(),
+            executable: "brave".to_string(),
+            history_path: String::new(),
+            cdp_port: 9222,
+            extra_cdp_ports: Vec::new(),
+            post_switch_hook: None,
+        };
+        assert!(build_menu(&[], &config).contains("- Close ALL Tabs and Save"));
+    }
+
+    #[test]
+    fn tab_url_skips_headers_and_empty_lines() {
+        assert_eq!(
+            tab_url("Some title\thttps://example.com"),
+            Some("https://example.com")
+        );
+        assert_eq!(tab_url("# saved 2026-11-28_07-52-06"), None);
+        assert_eq!(tab_url("Title\t"), None);
+    }
+
+    #[test]
+    fn date_stamp_is_lexically_sortable() {
+        let stamp = date_stamp().unwrap();
+        assert_eq!(stamp.len(), 19);
+        assert_eq!(stamp.chars().filter(|c| c.is_ascii_digit()).count(), 14);
+    }
 }

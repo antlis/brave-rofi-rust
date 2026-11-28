@@ -16,8 +16,8 @@ pub struct BrowserConfig {
 impl BrowserConfig {
     pub fn from_env() -> Self {
         let browser = env::var("BROWSER").unwrap_or_else(|_| "brave-beta".to_string());
-        
-        match browser.as_str() {
+
+        let mut config = match browser.as_str() {
             "brave-beta" => Self::brave_beta(browser),
             "brave" => Self::brave(browser),
             "chromium" => Self::chromium(browser),
@@ -25,7 +25,15 @@ impl BrowserConfig {
                 eprintln!("Unknown browser '{}', using brave-beta", browser);
                 Self::brave_beta("brave-beta".to_string())
             }
+        };
+
+        // Lets tests target a throwaway browser profile on another port.
+        if let Ok(port) = env::var("BROWSER_CDP_PORT") {
+            if let Ok(port) = port.parse::<u16>() {
+                config.cdp_port = port;
+            }
         }
+        config
     }
     
     fn brave_beta(executable: String) -> Self {
@@ -226,6 +234,19 @@ mod tests {
 
         assert_eq!(fs::read_to_string(&marker).unwrap(), "9223|Some video");
         fs::remove_file(marker).unwrap();
+    }
+
+    #[test]
+    fn cdp_port_can_be_overridden() {
+        let _guard = env_lock().lock().unwrap();
+        std::env::set_var("BROWSER", "chromium");
+        std::env::set_var("BROWSER_CDP_PORT", "9333");
+
+        let config = BrowserConfig::from_env();
+
+        assert_eq!(config.cdp_port, 9333);
+        std::env::remove_var("BROWSER_CDP_PORT");
+        std::env::remove_var("BROWSER");
     }
 
     #[test]

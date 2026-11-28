@@ -19,7 +19,9 @@ so it isn't tied to any one WM.
 - Open a **bookmark** from anywhere (read from your surfraw bookmarks file)
 - Open a **history** entry from anywhere (read from the browser's History database)
 - Search (regular and incognito)
-- Open a new tab; close selected tabs or all tabs
+- Open a new tab; close selected tabs or all tabs (optionally saving them first)
+- Save all open tabs (including incognito) to `~/.local/share/brave-rofi/tabs/brave-tabs-YYYY-MM-DD.txt`, appending to today's file
+- Reopen tabs from saved snapshots, newest date first (normally or in incognito)
 
 ## How it works
 
@@ -72,6 +74,9 @@ export BROWSER=brave-beta   # default
 export BROWSER=brave
 export BROWSER=chromium
 ```
+
+Set `$BROWSER_CDP_PORT` to override the primary debugging port (default `9222`). Useful for
+pointing the menu at a throwaway browser profile while testing.
 
 Set `$BROWSER_POST_SWITCH_HOOK` to a shell command that focuses the browser window after a
 tab is switched or opened. It runs through `sh -c`, so anything works:
@@ -134,8 +139,12 @@ The main menu lists your open tabs, followed by these actions:
 | `- New Tab` | Open a new blank tab |
 | `- Close Tab` | Multi-select tabs to close |
 | `- Close ALL Tabs` | Close every tab (with confirmation) |
+| `- Close ALL Tabs and Save` | Save to today's file, then close every tab (with confirmation) |
 | `- Search in incognito` | Search in an incognito window |
 | `- History` | Open a history entry |
+| `- Save Tabs` | Append every open tab (normal + incognito, one `title<TAB>url` per line) to `~/.local/share/brave-rofi/tabs/brave-tabs-YYYY-MM-DD.txt` |
+| `- Saved Tabs` | Pick a snapshot (newest first), then multi-select tabs to reopen |
+| `- Saved Tabs incognito` | Same, but reopen the selected tabs in a private window |
 | `- Exit` | Quit |
 
 ## Status & limitations
