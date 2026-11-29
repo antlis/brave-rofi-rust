@@ -102,6 +102,7 @@ fn build_menu(tabs: &[Tab], config: &BrowserConfig) -> String {
     menu.push_str("- Close Tab\n");
     menu.push_str("- Close ALL Tabs\n");
     menu.push_str("- Close ALL Tabs and Save\n");
+    menu.push_str("- Close incognito Tabs and Save\n");
     menu.push_str("- Search in incognito\n");
     menu.push_str("- History\n");
     menu.push_str("- Save Tabs\n");
@@ -190,11 +191,16 @@ async fn handle_selection(sel: String, tabs: Vec<Tab>, config: &BrowserConfig) -
         }
     } else if sel == "- Close ALL Tabs and Save" {
         if rofi_confirm("Close ALL tabs and save them?") == "YES" {
-            save_tabs(config).await?;
+            save_tabs(config, false).await?;
             close_all_tabs(config).await?;
         }
+    } else if sel == "- Close incognito Tabs and Save" {
+        if rofi_confirm("Close incognito tabs and save them?") == "YES" {
+            save_tabs(config, true).await?;
+            close_incognito_tabs(config).await?;
+        }
     } else if sel == "- Save Tabs" {
-        save_tabs(config).await?;
+        save_tabs(config, false).await?;
     } else if sel == "- Saved Tabs" {
         show_saved_tabs(config, false).await?;
     } else if sel == "- Saved Tabs incognito" {
@@ -277,12 +283,33 @@ async fn close_all_tabs(config: &BrowserConfig) -> Result<()> {
     Ok(())
 }
 
+async fn close_incognito_tabs(config: &BrowserConfig) -> Result<()> {
+    let mut groups = vec![(config.cdp_port, get_all_targets(config.cdp_port).await?)];
+    for port in config.cdp_ports().into_iter().skip(1) {
+        if let Ok(group) = get_all_targets(port).await {
+            groups.push((port, group));
+        }
+    }
+    for (port, (default_context, targets)) in groups {
+        for target in targets.into_iter().filter(|t| {
+            t["type"] == "page"
+                && !t["url"].as_str().unwrap_or("").starts_with("chrome-extension://")
+                && is_incognito(t, default_context.as_deref())
+        }) {
+            if let Some(id) = target["targetId"].as_str() {
+                let _ = cdp_simple("Target.closeTarget", json!({ "targetId": id }), port).await;
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn activate_tab(tab: &Tab) -> Result<()> {
     cdp_simple("Target.activateTarget", json!({ "targetId": tab.target_id }), tab.port).await
 }
 
 /// Appends page targets to separate regular and incognito files for today.
-async fn save_tabs(config: &BrowserConfig) -> Result<()> {
+async fn save_tabs(config: &BrowserConfig, incognito_only: bool) -> Result<()> {
     let mut groups = vec![get_all_targets(config.cdp_port).await?];
     // Other profiles are optional, as with get_tabs.
     for port in config.cdp_ports().into_iter().skip(1) {
@@ -299,11 +326,13 @@ async fn save_tabs(config: &BrowserConfig) -> Result<()> {
         let (private, regular): (Vec<_>, Vec<_>) = targets
             .into_iter()
             .partition(|t| is_incognito(t, default_context.as_deref()));
-        append_snapshot(
-            &dir.join(format!("brave-tabs-{}.txt", day)),
-            &target_lines(&regular),
-            &stamp,
-        )?;
+        if !incognito_only {
+            append_snapshot(
+                &dir.join(format!("brave-tabs-{}.txt", day)),
+                &target_lines(&regular),
+                &stamp,
+            )?;
+        }
         append_snapshot(
             &dir.join(format!("brave-tabs-{}-incognito.txt", day)),
             &target_lines(&private),
@@ -580,6 +609,7 @@ mod tests {
             post_switch_hook: None,
         };
         assert!(build_menu(&[], &config).contains("- Close ALL Tabs and Save"));
+        assert!(build_menu(&[], &config).contains("- Close incognito Tabs and Save"));
     }
 
     #[test]
